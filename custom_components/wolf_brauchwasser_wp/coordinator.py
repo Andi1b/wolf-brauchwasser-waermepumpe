@@ -13,14 +13,16 @@ from .const import (
     DEFAULT_PORT,
     DEFAULT_SCAN_INTERVAL,
     WRITABLE_REGISTERS,
+    HOLDING_REGISTERS,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-# Contiguous documented ranges only. This avoids dozens of single-register
-# round trips while deliberately skipping undocumented address gaps.
+# FC04 blocks remain grouped because the input-register table is readable as
+# contiguous ranges. FC03 is read one register at a time: some FHS/gateway
+# combinations reject multi-register holding-register requests. A failed
+# holding register must not make valid FC04 measurements unavailable.
 INPUT_BLOCKS = ((0, 2), (7, 13), (119, 1))
-HOLDING_BLOCKS = ((4, 20), (25, 9), (103, 7), (114, 4))
 
 
 class WolfBrauchwasserCoordinator(DataUpdateCoordinator):
@@ -101,11 +103,19 @@ class WolfBrauchwasserCoordinator(DataUpdateCoordinator):
                         {address + offset: value for offset, value in enumerate(values)}
                     )
 
-                for address, count in HOLDING_BLOCKS:
-                    values = await self._read_block("holding", address, count)
-                    data["holding"].update(
-                        {address + offset: value for offset, value in enumerate(values)}
-                    )
+                # Read FC03 registers individually. This isolates unsupported
+                # or rejected addresses and preserves the successful readings.
+                for address in HOLDING_REGISTERS:
+                    try:
+                        data["holding"][address] = await self._read_one(
+                            address, "holding"
+                        )
+                    except Exception as err:
+                        _LOGGER.warning(
+                            "FC03 Holding-Register %s konnte nicht gelesen werden: %s",
+                            address,
+                            err,
+                        )
 
                 # WOLF specifies one decimal for T1/T2/T3 and firmware.
                 # The independent FHS280 implementation decodes the three
